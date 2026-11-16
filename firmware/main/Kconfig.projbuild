@@ -1,9 +1,10 @@
 menu "UTSUSHIMI"
 config UTSUSHIMI_AUDIO_INPUT
-    bool "Continuously log INMP441 left-channel RMS"
+    bool "Continuously log INMP441 stereo RMS"
     default y
     help
-        One microphone on GPIO40, L/R tied to GND. Shares GPIO38/39
+        Two microphones share GPIO40, L/R tied to GND (left) and 3.3V
+        (right). WakeNet still uses only the left channel. Shares GPIO38/39
         clocks with MAX98357A. Keeps TX and RX running even without tones.
 config UTSUSHIMI_WAKE_WORD
     bool "Recognize Iris offline with WakeNet10"

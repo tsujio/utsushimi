@@ -40,7 +40,7 @@ constexpr unsigned dma_descriptors = input_enabled ? 8 : 4;
 void input_task(void *) {
     // Single reader owns this buffer; keep 1920 bytes off the task stack.
     static int32_t pcm[block_frames * 2];
-    InputRms meter;
+    StereoInputRms meter;
     int64_t last_error = -1000000;
     int64_t last_stack_report = 0;
     for (;;) {
@@ -72,11 +72,12 @@ void input_task(void *) {
         }
         submit_wake_audio(pcm, bytes / (2 * sizeof(int32_t)), now);
         for (size_t i = 0; i < bytes / sizeof(int32_t); i += 2) {
-            meter.add(pcm[i]); // L/R=GND: left only; right slot is undriven.
+            meter.add(pcm[i], pcm[i + 1]); // L/R=GND: left; L/R=3.3V: right.
             if (meter.count() == kAudioSampleRate / 10) {
-                const double rms = meter.rms();
-                ESP_LOGI("audio_input", "rms=%.6f dBFS=%.1f", rms,
-                         rms > 0 ? 20 * std::log10(rms) : -INFINITY);
+                const double left = meter.left_rms(), right = meter.right_rms();
+                ESP_LOGI("audio_input", "left_rms=%.6f left_dBFS=%.1f right_rms=%.6f right_dBFS=%.1f", left,
+                         left > 0 ? 20 * std::log10(left) : -INFINITY, right,
+                         right > 0 ? 20 * std::log10(right) : -INFINITY);
                 meter = {};
             }
         }

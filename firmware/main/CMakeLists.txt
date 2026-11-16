@@ -18,8 +18,8 @@ idf_component_register(
         esp_psram spi_flash esp_timer esp_hw_support)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
 
-# 描画と認識入力のFIRを速度最適化。fast-mathは使わない。
-set_source_files_properties(display/eye_renderer.cpp audio/wake_word.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+# 描画・音声入力のRMS・認識入力のFIRを速度最適化。fast-mathは使わない。
+set_source_files_properties(display/eye_renderer.cpp audio/audio_output.cpp audio/wake_word.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
 if(CONFIG_UTSUSHIMI_WAKE_WORD)
     if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR NOT CONFIG_MODEL_IN_FLASH)
