@@ -63,5 +63,9 @@ test:
 	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -I"$(FIRMWARE)/main" "$(FIRMWARE)/main/touch/contact_detector.cpp" "$(FIRMWARE)/main/touch/petting_detector.cpp" "$(FIRMWARE)/main/behavior/body_behavior.cpp" "$(FIRMWARE)/main/behavior/automatic_blink.cpp" "$(FIRMWARE)/main/behavior/blink.cpp" "$(FIRMWARE)/tests/petting_detector_test.cpp" -o "$$tmpdir/petting"; \
 	$(CXX) -std=c++17 -Wall -Wextra -Werror -I"$(FIRMWARE)/main" "$(FIRMWARE)/tests/input_rms_test.cpp" -o "$$tmpdir/input_rms"; \
 	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -I"$(FIRMWARE)/main" "$(FIRMWARE)/main/behavior/blink.cpp" "$(FIRMWARE)/main/behavior/body_behavior.cpp" "$(FIRMWARE)/main/behavior/automatic_blink.cpp" "$(FIRMWARE)/tests/wake_word_test.cpp" -o "$$tmpdir/wake_word"; \
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -I"$(FIRMWARE)/main" "$(FIRMWARE)/main/audio/sound_direction.cpp" "$(FIRMWARE)/tests/sound_direction_test.cpp" -o "$$tmpdir/direction"; \
+	$(CXX) -O2 -std=c++17 -Wall -Wextra -Werror -I"$(FIRMWARE)/main" "$(FIRMWARE)/main/audio/wake_direction.cpp" "$(FIRMWARE)/tests/wake_direction_test.cpp" -o "$$tmpdir/wake_direction"; \
+	"$$tmpdir/wake_direction"; \
+	"$$tmpdir/direction"; \
 	"$$tmpdir/wake_word"; \
 	"$$tmpdir/input_rms"; "$$tmpdir/tone"; "$$tmpdir/petting"; "$$tmpdir/touch_body"; "$$tmpdir/contact"; "$$tmpdir/expression"; "$$tmpdir/eyes"; "$$tmpdir/blink"; "$$tmpdir/body"; printf '%s\n' '描画・瞬き・身体反応・音声波形・入力RMS・ウェイク視線/PCMテスト成功'

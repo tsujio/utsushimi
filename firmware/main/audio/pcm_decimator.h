@@ -190,6 +190,13 @@ public:
         used_ = 0;
         return true;
     }
+    // Last output corresponds to the FIR centre, 63 input samples before
+    // the just-consumed input. Warmup ensures unsigned subtraction is safe.
+    bool add_at(int16_t sample, uint64_t input_sample, uint64_t &frame_end) {
+        if (!add(sample)) return false;
+        frame_end = input_sample + 1 - 63;
+        return true;
+    }
 private:
     AudioContinuity continuity_;
     PcmDecimator decimator_;

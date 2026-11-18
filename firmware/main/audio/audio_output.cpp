@@ -5,6 +5,7 @@
 #include "tone.h"
 #include "input_rms.h"
 #include "wake_word.h"
+#include "direction_task.h"
 #include "diagnostics/runtime_progress.h"
 #include "esp_timer.h"
 #include "esp_attr.h"
@@ -41,6 +42,7 @@ void input_task(void *) {
     // Single reader owns this buffer; keep 1920 bytes off the task stack.
     static int32_t pcm[block_frames * 2];
     StereoInputRms meter;
+    AudioSampleClock sample_clock;
     int64_t last_error = -1000000;
     int64_t last_stack_report = 0;
     for (;;) {
@@ -60,6 +62,7 @@ void input_task(void *) {
         if (dropped || invalid_read) {
             meter = {};
             wake_audio_gap();
+            direction_audio_gap(sample_clock.gap());
             if (now - last_error >= 1000000) {
                 ESP_LOGE("audio_input", "Read failed: %s bytes=%u overflows=%lu", esp_err_to_name(err), unsigned(bytes),
                          static_cast<unsigned long>(dropped));
@@ -70,7 +73,10 @@ void input_task(void *) {
             if (invalid_read) vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
-        submit_wake_audio(pcm, bytes / (2 * sizeof(int32_t)), now);
+        const auto frames = bytes / (2 * sizeof(int32_t));
+        const auto position = sample_clock.take(frames);
+        submit_wake_audio(pcm, frames, now, position);
+        submit_direction_audio(pcm, frames, now, position);
         for (size_t i = 0; i < bytes / sizeof(int32_t); i += 2) {
             meter.add(pcm[i], pcm[i + 1]); // L/R=GND: left; L/R=3.3V: right.
             if (meter.count() == kAudioSampleRate / 10) {
@@ -193,6 +199,7 @@ esp_err_t start_audio_output() {
         callbacks.on_recv_q_ovf = on_rx_overflow;
         err = i2s_channel_register_event_callback(rx, &callbacks, nullptr);
     }
+    if (err == ESP_OK && input_enabled) start_sound_direction();
     bool tx_running = false, rx_running = false;
     TaskHandle_t reader = nullptr;
     if (err == ESP_OK && input_enabled) {

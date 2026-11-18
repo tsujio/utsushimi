@@ -6,6 +6,7 @@
 #include "input_rms.h"
 #include "pcm_decimator.h"
 #include "wake_result.h"
+#include "direction_task.h"
 #include "esp_wn_models.h"
 #include "dl_model_base.hpp"
 #include "model_path.h"
@@ -25,7 +26,7 @@ static_assert(sizeof(dl::Model) == 144, "ESP-SR 2.6.1 WakeNet ABI requires a 144
 static_assert(WAKENET_CHANNEL_VERIFIED == -1 && WAKENET_NO_DETECT == 0 && WAKENET_DETECTED == 1,
               "Review WakeNet result policy after an API change");
 constexpr char tag[] = "wake_word";
-struct Block { uint32_t sequence, epoch; int64_t end_us; size_t count; int16_t pcm[240]; };
+struct Block { uint32_t sequence, epoch; int64_t end_us; size_t count; AudioPosition position; int16_t pcm[240]; };
 QueueHandle_t audio_queue, event_queue;
 // Only RX producer writes these after startup.
 uint32_t sequence = 0, epoch = 0, queue_drops = 0;
@@ -77,13 +78,15 @@ void worker(void *) {
     Block block;
     int64_t last_report = 0, worst_detect = 0, worst_age = 0, convert_us = 0;
     uint32_t frames = 0, converted_samples = 0;
-    uint32_t resets = 0;
+    uint32_t resets = 0, request_id = 0;
+    uint64_t clean_start = 0;
+    bool new_stream = true;
     int64_t last_error = -1000000, last_event_us = -int64_t(CONFIG_UTSUSHIMI_WAKE_COOLDOWN_MS) * 1000;
     for (;;) {
         xQueueReceive(audio_queue, &block, portMAX_DELAY);
         const auto now = esp_timer_get_time();
         if (!stream.begin(block.sequence, block.epoch, block.end_us, now)) {
-            api->clean(model); ++resets;
+            api->clean(model); ++resets; new_stream = true;
             if (now - last_error >= 1000000) {
                 ESP_LOGW(tag, "Audio discontinuity/stale block: resets=%lu sequence=%lu epoch=%lu age_us=%lld stack_free=%u",
                          (unsigned long)resets, (unsigned long)block.sequence, (unsigned long)block.epoch,
@@ -93,10 +96,12 @@ void worker(void *) {
             // Reject the discontinuous/stale block as well as any partial frame.
             continue;
         }
+        if (new_stream) { clean_start = block.position.first; new_stream = false; }
         worst_age = std::max(worst_age, now - block.end_us);
         auto convert_start = esp_timer_get_time();
         for (size_t i = 0; i < block.count; ++i) {
-            if (!stream.add(block.pcm[i])) continue;
+            uint64_t frame_end = 0;
+            if (!stream.add_at(block.pcm[i], block.position.first + i, frame_end)) continue;
             convert_us += esp_timer_get_time() - convert_start;
             ++frames;
             const auto start = esp_timer_get_time();
@@ -105,16 +110,19 @@ void worker(void *) {
             worst_detect = std::max(worst_detect, detected - start);
             if (classify_wake_result(result) == WakeResult::detected && detected - last_event_us >= int64_t(CONFIG_UTSUSHIMI_WAKE_COOLDOWN_MS) * 1000) {
                 last_event_us = detected;
+                const auto id = ++request_id;
                 WakeWordEvent event{block.end_us, detected};
-                ESP_LOGI(tag, "wake_word_detected audio_end_us=%lld detected_us=%lld index=%d",
-                         (long long)event.audio_end_us, (long long)event.detected_us, result);
+                ESP_LOGI(tag, "wake_word_detected audio_end_us=%lld detected_us=%lld index=%d request=%lu epoch=%lu frame_end=%llu",
+                         (long long)event.audio_end_us, (long long)event.detected_us, result, (unsigned long)id,
+                         (unsigned long)block.position.epoch, (unsigned long long)frame_end);
                 xQueueOverwrite(event_queue, &event);
+                submit_wake_direction({id, block.position.epoch, frame_end, clean_start, detected});
             } else if (classify_wake_result(result) == WakeResult::error) {
                 if (detected - last_error >= 1000000) {
                     ESP_LOGE(tag, "Unexpected detect result=%d; resetting stream", result);
                     last_error = detected;
                 }
-                api->clean(model); stream.reset();
+                api->clean(model); stream.reset(); new_stream = true;
             }
             convert_start = esp_timer_get_time();
         }
@@ -149,10 +157,11 @@ esp_err_t start_wake_word() {
     return ESP_OK;
 }
 void wake_audio_gap() { ++epoch; }
-void submit_wake_audio(const int32_t *stereo, size_t frames, int64_t end_us) {
+void submit_wake_audio(const int32_t *stereo, size_t frames, int64_t end_us, AudioPosition position) {
     if (!audio_queue) return;
     if (frames > 240 || frames == 0) { wake_audio_gap(); return; }
     Block block{};
+    block.position = position;
     block.sequence = sequence++; block.epoch = epoch; block.end_us = end_us; block.count = frames;
     for (size_t i = 0; i < frames; ++i)
         block.pcm[i] = static_cast<int16_t>(InputRms::decode(stereo[2*i]) / 256);
@@ -172,7 +181,7 @@ bool take_wake_word_event(WakeWordEvent &event) {
 #else
 namespace utsushimi {
 esp_err_t start_wake_word() { return ESP_OK; }
-void submit_wake_audio(const int32_t *, size_t, int64_t) {}
+void submit_wake_audio(const int32_t *, size_t, int64_t, AudioPosition) {}
 void wake_audio_gap() {}
 bool take_wake_word_event(WakeWordEvent &) { return false; }
 }

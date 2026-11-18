@@ -6,6 +6,23 @@ config UTSUSHIMI_AUDIO_INPUT
         Two microphones share GPIO40, L/R tied to GND (left) and 3.3V
         (right). WakeNet still uses only the left channel. Shares GPIO38/39
         clocks with MAX98357A. Keeps TX and RX running even without tones.
+config UTSUSHIMI_SOUND_DIRECTION
+    bool "Log GCC-PHAT sound direction (experimental)"
+    depends on UTSUSHIMI_AUDIO_INPUT
+    default n
+    help
+        Independent CPU0 priority-0 task, 1024-frame windows / 2048-point FFT.
+        2048-frame hop (42.67ms). Summarizes all analyzed windows at 2Hz.
+        Matches each accepted wake word to past audio when WakeNet is enabled.
+        No Behavior or gaze connection.
+        Enable for hardware evaluation; thresholds and load are unverified.
+config UTSUSHIMI_DIRECTION_WINDOW_LOGS
+    bool "Log continuous direction summaries (diagnostic only)"
+    depends on UTSUSHIMI_SOUND_DIRECTION
+    default n
+    help
+        At most 2Hz; includes all analyzed windows and drop counters.
+        Wake-direction results still log once per accepted wake word when off.
 config UTSUSHIMI_WAKE_WORD
     bool "Recognize Iris offline with WakeNet10"
     depends on UTSUSHIMI_AUDIO_INPUT

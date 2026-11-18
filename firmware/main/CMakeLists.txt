@@ -4,6 +4,9 @@ idf_component_register(
         "diagnostics/task_load.cpp"
         "audio/audio_output.cpp"
         "audio/wake_word.cpp"
+        "audio/sound_direction.cpp"
+        "audio/direction_task.cpp"
+        "audio/wake_direction.cpp"
         "board/amoled.c"
         "display/eye_renderer.cpp"
         "behavior/blink.cpp"
@@ -15,11 +18,11 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         esp_driver_i2s esp_lcd esp_driver_spi esp_driver_i2c esp_driver_touch_sens
-        esp_psram spi_flash esp_timer esp_hw_support)
+        esp_psram spi_flash esp_timer esp_hw_support espressif__dl_fft)
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
 
 # 描画・音声入力のRMS・認識入力のFIRを速度最適化。fast-mathは使わない。
-set_source_files_properties(display/eye_renderer.cpp audio/audio_output.cpp audio/wake_word.cpp PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(display/eye_renderer.cpp audio/audio_output.cpp audio/wake_word.cpp audio/sound_direction.cpp audio/direction_task.cpp audio/wake_direction.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
 if(CONFIG_UTSUSHIMI_WAKE_WORD)
     if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR NOT CONFIG_MODEL_IN_FLASH)

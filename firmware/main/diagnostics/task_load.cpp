@@ -17,7 +17,7 @@ struct Slot {
     bool primed = false;
 };
 Slot slots[] = {{"main"}, {"eyes_display"}, {"wake_word"}, {"audio_input"},
-                {"audio_output"}, {"touch_raw"}, {"IDLE0"}, {"IDLE1"}};
+                {"sound_direction"}, {"audio_output"}, {"touch_raw"}, {"IDLE0"}, {"IDLE1"}};
 int64_t last_sample = 0, last_log = 0;
 bool search_seen = false;
 }
@@ -35,7 +35,7 @@ void report_task_load(bool search_active) {
         uint64_t cpu_us;
         unsigned priority;
         int affinity;
-    } samples[8];
+    } samples[9];
     unsigned count = 0;
     for (auto &slot : slots) {
         const auto handle = xTaskGetHandle(slot.name);
