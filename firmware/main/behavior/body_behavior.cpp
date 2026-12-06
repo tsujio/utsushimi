@@ -5,6 +5,16 @@
 namespace utsushimi {
 namespace {
 constexpr float kStep = 0.01f;
+constexpr uint64_t kDirectionMoveUs = 200000;
+constexpr uint64_t kDirectionReturnAtUs = 2700000;
+float smoothstep(float u) { return u * u * (3 - 2 * u); }
+float angle_to_gaze_x(float angle_deg) {
+    constexpr float dead_zone = 10.0f, max_angle = 60.0f, max_gaze = 0.8f;
+    const float magnitude = std::abs(angle_deg);
+    if (magnitude <= dead_zone) return 0;
+    const float fraction = (std::min(magnitude, max_angle) - dead_zone) / (max_angle - dead_zone);
+    return std::copysign(max_gaze * fraction, angle_deg);
+}
 bool positive(float x) { return std::isfinite(x) && x >= 0.01f && x <= 3600; }
 bool unit(float x) { return std::isfinite(x) && x >= 0 && x <= 1; }
 }
@@ -48,6 +58,10 @@ BodyBehavior::BodyBehavior(RandomSource random, BehaviorParameters params, Searc
 void BodyBehavior::input(BodyEvent event) {
     switch (event) {
     case BodyEvent::touch_started:
+        if (direction_elapsed_us_ < kDirectionReturnAtUs) {
+            direction_target_ = gaze_x();
+            direction_elapsed_us_ = kDirectionReturnAtUs;
+        }
         if (searching()) {
             return_start_ = search_gaze_x();
             search_elapsed_us_ = 700000; // Yield to touch, smoothly return horizontally.
@@ -67,20 +81,56 @@ void BodyBehavior::input(BodyEvent event) {
         stimulus_.holding = false;
         break;
     case BodyEvent::wake_word_detected:
-        if (!stimulus_.holding && gaze_elapsed_us_ == 3500000 && !searching() && !cooldown_remaining_us_) {
-            search_direction_ = search_random_.next(search_random_.context) & 1 ? 1.0f : -1.0f;
-            return_start_ = -search_direction_ * search_settings_.amplitude;
-            search_elapsed_us_ = 0;
-            cooldown_remaining_us_ = search_settings_.cooldown_us;
-            ++search_count_;
-        }
+        wake_gaze(false, 0);
         break;
     case BodyEvent::petting_detected:
         state_.valence = std::clamp(state_.valence + params_.petting_sensitivity, -1.0f, 1.0f);
         break;
     }
 }
+bool BodyBehavior::wake_gaze(bool direction_valid, float angle_deg) {
+    if (stimulus_.holding || gaze_elapsed_us_ != 3500000 || searching() ||
+        direction_phase() != DirectionGazePhase::idle || cooldown_remaining_us_) return false;
+
+    if (direction_valid && std::isfinite(angle_deg)) {
+        direction_start_ = gaze_x();
+        direction_target_ = angle_to_gaze_x(angle_deg);
+        direction_elapsed_us_ = 0;
+    } else {
+        search_direction_ = search_random_.next(search_random_.context) & 1 ? 1.0f : -1.0f;
+        return_start_ = -search_direction_ * search_settings_.amplitude;
+        search_elapsed_us_ = 0;
+        ++search_count_;
+    }
+    cooldown_remaining_us_ = search_settings_.cooldown_us;
+    return true;
+}
+DirectionGazePhase BodyBehavior::direction_phase() const {
+    if (direction_elapsed_us_ < kDirectionMoveUs) return DirectionGazePhase::move;
+    if (direction_elapsed_us_ < kDirectionReturnAtUs) return DirectionGazePhase::hold;
+    if (direction_elapsed_us_ < direction_duration_us) return DirectionGazePhase::returning;
+    return DirectionGazePhase::idle;
+}
+float BodyBehavior::gaze_x() const {
+    switch (direction_phase()) {
+    case DirectionGazePhase::move: {
+        const float blend = smoothstep(float(direction_elapsed_us_) / kDirectionMoveUs);
+        return direction_start_ + (direction_target_ - direction_start_) * blend;
+    }
+    case DirectionGazePhase::hold:
+        return direction_target_;
+    case DirectionGazePhase::returning: {
+        const float progress = float(direction_elapsed_us_ - kDirectionReturnAtUs) /
+                               (direction_duration_us - kDirectionReturnAtUs);
+        return direction_target_ * (1 - smoothstep(progress));
+    }
+    case DirectionGazePhase::idle:
+        return search_gaze_x();
+    }
+    return 0;
+}
 bool BodyBehavior::advance(uint64_t elapsed) {
+    direction_elapsed_us_ += std::min(elapsed, direction_duration_us - direction_elapsed_us_);
     search_elapsed_us_ += std::min<uint64_t>(elapsed, 1000000 - search_elapsed_us_);
     cooldown_remaining_us_ -= std::min(elapsed, cooldown_remaining_us_);
     gaze_elapsed_us_ += std::min<uint64_t>(elapsed, 3500000 - gaze_elapsed_us_);
@@ -98,7 +148,7 @@ float BodyBehavior::touch_gaze_offset() const {
     if (t >= 150000 && t < 3150000) return -0.3f;
     const float u = t < 150000 ? static_cast<float>(t) / 150000
                               : static_cast<float>(t - 3150000) / 350000;
-    const float blend = u * u * (3 - 2 * u);
+    const float blend = smoothstep(u);
     return t < 150000 ? -0.3f * blend : gaze_return_start_ * (1 - blend);
 }
 float BodyBehavior::search_gaze_x() const {
@@ -107,7 +157,7 @@ float BodyBehavior::search_gaze_x() const {
     const float side = search_direction_ * search_settings_.amplitude;
     const float u = t < 300000 ? float(t) / 300000 :
                     t < 700000 ? float(t - 300000) / 400000 : float(t - 700000) / 300000;
-    const float blend = u * u * (3 - 2 * u);
+    const float blend = smoothstep(u);
     return t < 300000 ? side * blend : t < 700000 ? side * (1 - 2 * blend) : return_start_ * (1 - blend);
 }
 void BodyBehavior::step() {

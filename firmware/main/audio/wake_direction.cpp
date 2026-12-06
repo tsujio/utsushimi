@@ -18,7 +18,12 @@ void WakeDirectionMatcher::add(const DirectionWindow &w, const DirectionResult &
 }
 bool WakeDirectionMatcher::begin(const WakeDirectionRequest &r, WakeDirectionSelection &old) {
     const bool superseded = active_;
-    if (superseded) { old = {}; old.request = request_; old.reason = "superseded"; }
+    if (superseded) {
+        old = {};
+        old.request = request_;
+        old.reason = "superseded";
+        old.discard = true;
+    }
     request_ = r; active_ = true;
     return superseded;
 }
@@ -26,12 +31,18 @@ bool WakeDirectionMatcher::poll(int64_t now, WakeDirectionSelection &out) {
     if (!active_) return false;
     const char *failure = nullptr;
     if (!initialized_ || request_.epoch != epoch_) failure = "epoch_mismatch";
-    else if (now < request_.detected_us || now - request_.detected_us > 500000) failure = "stale_request";
+    else if (now < request_.detected_us || now - request_.detected_us > kWakeRequestMaxAgeUs) failure = "stale_request";
     else if (request_.sample_end < request_.clean_start) failure = "bad_audio_position";
     else if (now - request_.detected_us < kWakeDirectionWaitUs) return false;
     active_ = false;
-    if (failure) { out = {}; out.request = request_; out.reason = failure; }
-    else out = select();
+    if (failure) {
+        out = {};
+        out.request = request_;
+        out.reason = failure;
+        out.discard = true;
+    } else {
+        out = select();
+    }
     return true;
 }
 WakeDirectionSelection WakeDirectionMatcher::select() const {

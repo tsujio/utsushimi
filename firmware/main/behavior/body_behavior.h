@@ -42,11 +42,14 @@ struct SearchSettings {
     // Normalized EyeState.gaze_x, clamped to [0, 1]. Provisional geometry.
     float amplitude = 0.8f;
 };
+enum class DirectionGazePhase { idle, move, hold, returning };
+
 class BodyBehavior {
 public:
     explicit BodyBehavior(RandomSource random, BehaviorParameters params = {}, SearchSettings search = {});
     // 同一タスクから呼ぶ。イベントは現在のモデル時刻で適用する。
     void input(BodyEvent event);
+    bool wake_gaze(bool direction_valid, float angle_deg);
     // 身体・表情・瞬きは内部10ms刻み、1回100msまで。超過時間は捨てる。
     // 視線反射は制限前の経過時間で進める。
     // trueなら時間を制限した。待機・動的確保はしない。
@@ -61,6 +64,10 @@ public:
     // 瞳半径単位の上下変位。負が上。描画座標への変換は呼び出し側で行う。
     float touch_gaze_offset() const;
     float search_gaze_x() const;
+    float gaze_x() const;
+    float direction_target_x() const { return direction_target_; }
+    DirectionGazePhase direction_phase() const;
+    static constexpr uint64_t direction_duration_us = 3000000;
     bool searching() const { return search_elapsed_us_ < 1000000; }
     uint64_t search_count() const { return search_count_; }
     uint64_t now_us() const { return now_us_; }
@@ -74,6 +81,8 @@ private:
     SearchSettings search_settings_;
     uint64_t search_elapsed_us_ = 1000000, cooldown_remaining_us_ = 0, search_count_ = 0;
     float search_direction_ = 1, return_start_ = 0;
+    uint64_t direction_elapsed_us_ = direction_duration_us;
+    float direction_start_ = 0, direction_target_ = 0;
     BehaviorParameters params_;
     bool used_default_parameters_;
     BodyState state_;

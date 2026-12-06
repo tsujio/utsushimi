@@ -5,6 +5,7 @@ namespace utsushimi {
 inline constexpr uint64_t kWakeDirectionLookback = 38400; // 800ms at 48kHz.
 inline constexpr uint64_t kWakeDirectionGroupSpan = 12000; // 250ms.
 inline constexpr int64_t kWakeDirectionWaitUs = 200000;
+inline constexpr int64_t kWakeRequestMaxAgeUs = 500000;
 struct WakeDirectionRequest {
     uint32_t id = 0, epoch = 0;
     uint64_t sample_end = 0, clean_start = 0;
@@ -13,6 +14,7 @@ struct WakeDirectionRequest {
 struct WakeDirectionSelection {
     WakeDirectionRequest request;
     bool valid = false;
+    bool discard = false; // Invalid recognition, rather than an unknown direction.
     const char *reason = "insufficient_support";
     float lag_samples = 0, angle_deg = 0, min_norm_peak = 0, min_ratio = 0;
     uint64_t range_first = 0, range_end = 0, support_first = 0, support_end = 0;

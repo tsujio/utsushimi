@@ -7,14 +7,14 @@ config UTSUSHIMI_AUDIO_INPUT
         (right). WakeNet still uses only the left channel. Shares GPIO38/39
         clocks with MAX98357A. Keeps TX and RX running even without tones.
 config UTSUSHIMI_SOUND_DIRECTION
-    bool "Log GCC-PHAT sound direction (experimental)"
+    bool "Estimate GCC-PHAT wake direction (experimental)"
     depends on UTSUSHIMI_AUDIO_INPUT
     default n
     help
         Independent CPU0 priority-0 task, 1024-frame windows / 2048-point FFT.
         2048-frame hop (42.67ms). Summarizes all analyzed windows at 2Hz.
         Matches each accepted wake word to past audio when WakeNet is enabled.
-        No Behavior or gaze connection.
+        A valid matched direction drives wake gaze. Unknown direction uses search.
         Enable for hardware evaluation; thresholds and load are unverified.
 config UTSUSHIMI_DIRECTION_WINDOW_LOGS
     bool "Log continuous direction summaries (diagnostic only)"
@@ -29,12 +29,12 @@ config UTSUSHIMI_WAKE_WORD
     default y
     select SR_WN_WN10_JA_AIRISU
 config UTSUSHIMI_WAKE_SEARCH_DISABLED
-    bool "Disable wake-word search gaze (diagnostic only)"
+    bool "Disable wake-word gaze (diagnostic only)"
     depends on UTSUSHIMI_WAKE_WORD
     default n
     help
         Keep recognition, RMS and normal body reactions running, but consume
-        wake events without starting search gaze. Use for paired overflow tests.
+        wake events without starting wake gaze. Use for paired overflow tests.
 config UTSUSHIMI_TASK_LOAD_DIAGNOSTICS
     bool "Measure task CPU load and affinity (diagnostic only)"
     depends on UTSUSHIMI_WAKE_WORD

@@ -111,12 +111,12 @@ void worker(void *) {
             if (classify_wake_result(result) == WakeResult::detected && detected - last_event_us >= int64_t(CONFIG_UTSUSHIMI_WAKE_COOLDOWN_MS) * 1000) {
                 last_event_us = detected;
                 const auto id = ++request_id;
-                WakeWordEvent event{block.end_us, detected};
+                WakeWordEvent event{{id, block.position.epoch, frame_end, clean_start, detected}, block.end_us};
                 ESP_LOGI(tag, "wake_word_detected audio_end_us=%lld detected_us=%lld index=%d request=%lu epoch=%lu frame_end=%llu",
-                         (long long)event.audio_end_us, (long long)event.detected_us, result, (unsigned long)id,
+                         (long long)event.audio_end_us, (long long)event.request.detected_us, result, (unsigned long)id,
                          (unsigned long)block.position.epoch, (unsigned long long)frame_end);
+                event.reason = submit_wake_direction(event.request);
                 xQueueOverwrite(event_queue, &event);
-                submit_wake_direction({id, block.position.epoch, frame_end, clean_start, detected});
             } else if (classify_wake_result(result) == WakeResult::error) {
                 if (detected - last_error >= 1000000) {
                     ESP_LOGE(tag, "Unexpected detect result=%d; resetting stream", result);
@@ -175,7 +175,14 @@ void submit_wake_audio(const int32_t *stereo, size_t frames, int64_t end_us, Aud
     }
 }
 bool take_wake_word_event(WakeWordEvent &event) {
-    return event_queue && xQueueReceive(event_queue, &event, 0) == pdTRUE;
+    static WakeEventResolver resolver;
+    WakeWordEvent pending;
+    if (!event_queue || xQueuePeek(event_queue, &pending, 0) != pdTRUE) return false;
+    WakeDirectionSelection selection;
+    peek_wake_direction(selection);
+    WakeWordEvent latest;
+    if (xQueuePeek(event_queue, &latest, 0) != pdTRUE || latest.request.id != pending.request.id) return false;
+    return resolver.resolve(pending, selection, direction_stream_epoch(), esp_timer_get_time(), event);
 }
 }
 #else

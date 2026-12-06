@@ -117,13 +117,16 @@ extern "C" void app_main(void) {
     if (wake_err != ESP_OK) ESP_LOGE("wake_word", "Startup failed: %s", esp_err_to_name(wake_err));
 #if CONFIG_UTSUSHIMI_WAKE_WORD
 #if CONFIG_UTSUSHIMI_WAKE_SEARCH_DISABLED
-    ESP_LOGW("body", "Wake search gaze: disabled (diagnostic); recognition remains active");
+    ESP_LOGW("body", "Wake gaze: disabled (diagnostic); recognition remains active");
 #else
-    ESP_LOGI("body", "Wake search gaze: enabled");
+    ESP_LOGI("body", "Wake gaze: enabled");
 #endif
 #endif
     bool previous_searching = false;
-    uint64_t previous_search_count = 0;
+    using utsushimi::DirectionGazePhase;
+#if !CONFIG_UTSUSHIMI_WAKE_SEARCH_DISABLED
+    int64_t direction_end_us = 0;
+#endif
     int64_t last_update = esp_timer_get_time();
     TickType_t tick = xTaskGetTickCount();
     utsushimi::EyeState previous;
@@ -149,13 +152,17 @@ extern "C" void app_main(void) {
     for (;;) {
         utsushimi::RuntimeProgress::body_updates.increment();
         const int64_t now = esp_timer_get_time();
+        const auto previous_phase = body.direction_phase();
         if (body.advance(static_cast<uint64_t>(now - last_update)))
             ESP_LOGW("body", "Update delayed; discarded elapsed time beyond 100ms");
         last_update = now;
         // Log completion before accepting another wake in the same iteration.
-        if (previous_searching && !body.searching()) {
-            ESP_LOGI("body", "Search end time_us=%lld", (long long)now);
-            previous_searching = false;
+        if (previous_searching && !body.searching()) ESP_LOGI("wake_gaze", "event=complete mode=search");
+        const auto phase = body.direction_phase();
+        if (phase != previous_phase) {
+            if (phase == DirectionGazePhase::hold) ESP_LOGI("wake_gaze", "event=hold");
+            if (phase == DirectionGazePhase::returning) ESP_LOGI("wake_gaze", "event=return");
+            if (phase == DirectionGazePhase::idle) ESP_LOGI("wake_gaze", "event=complete mode=direction");
         }
         if (body.action_count() != previous_actions) {
             ESP_LOGI("body", "actions=%llu doubles=%llu model_start_us=%llu valence=%.3f",
@@ -167,6 +174,13 @@ extern "C" void app_main(void) {
         }
         const bool contact = utsushimi::touch_is_held();
         if (contact != holding) {
+            if (contact && (body.searching() || phase != DirectionGazePhase::idle)) {
+                ESP_LOGI("wake_gaze", "event=interrupted reason=touch");
+#if !CONFIG_UTSUSHIMI_WAKE_SEARCH_DISABLED
+                if (phase == DirectionGazePhase::move || phase == DirectionGazePhase::hold)
+                    direction_end_us = now + 300000;
+#endif
+            }
             body.input(contact ? utsushimi::BodyEvent::touch_started : utsushimi::BodyEvent::touch_ended);
             holding = contact;
             ESP_LOGI("body", "touch holding=%d valence=%.3f expression_openness=%.3f",
@@ -182,24 +196,26 @@ extern "C" void app_main(void) {
         }
         utsushimi::WakeWordEvent wake;
         if (utsushimi::take_wake_word_event(wake)) {
-            // No stale delayed reaction after a stalled body loop.
-            const auto received_at = esp_timer_get_time();
-            if (received_at >= wake.detected_us && received_at - wake.detected_us <= 500000) {
 #if CONFIG_UTSUSHIMI_WAKE_SEARCH_DISABLED
-                ESP_LOGI("body", "Search suppressed (diagnostic) audio_end_us=%lld detected_us=%lld received_us=%lld",
-                         (long long)wake.audio_end_us, (long long)wake.detected_us, (long long)received_at);
+            ESP_LOGI("wake_gaze", "event=suppressed request=%lu", (unsigned long)wake.request.id);
 #else
-                body.input(utsushimi::BodyEvent::wake_word_detected);
-#endif
+            // A result can arrive after the animation that was active at recognition.
+            if (wake.request.detected_us >= direction_end_us &&
+                body.wake_gaze(wake.direction_valid, wake.angle_deg)) {
+                if (wake.direction_valid) {
+                    direction_end_us = now + utsushimi::BodyBehavior::direction_duration_us;
+                    ESP_LOGI("wake_gaze", "event=start mode=direction request=%lu angle_deg=%.1f gaze_x=%.3f",
+                             (unsigned long)wake.request.id, double(wake.angle_deg), double(body.direction_target_x()));
+                } else {
+                    ESP_LOGI("wake_gaze", "event=start mode=search request=%lu reason=%s",
+                             (unsigned long)wake.request.id, wake.reason);
+                }
             }
-        }
-        if (body.search_count() != previous_search_count) {
-            ESP_LOGI("body", "Search start time_us=%lld", (long long)now);
-            previous_search_count = body.search_count();
+#endif
         }
         previous_searching = body.searching();
         utsushimi::EyeState pose = eyes;
-        pose.gaze_x = body.search_gaze_x();
+        pose.gaze_x = body.gaze_x();
         pose.gaze_y = body.touch_gaze_offset() * utsushimi::kEyeRadius * pose.pupil_size / utsushimi::kGazePixels;
         pose.openness = body.blink_openness();
         pose.upper_lid = pose.lower_lid = 1 - body.expression_openness();
@@ -215,7 +231,7 @@ extern "C" void app_main(void) {
             utsushimi::RuntimeProgress::display_requests.increment();
             previous = pose;
         }
-        utsushimi::report_task_load(body.searching());
+        utsushimi::report_task_load(body.searching() || body.direction_phase() != DirectionGazePhase::idle);
         vTaskDelayUntil(&tick, std::max<TickType_t>(1, pdMS_TO_TICKS(10)));
     }
 }

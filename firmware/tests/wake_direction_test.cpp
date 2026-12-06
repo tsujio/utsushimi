@@ -55,7 +55,7 @@ int main() {
     assert(matcher.poll(2200000,out) && out.valid && std::abs(out.angle_deg)<0.01f);
     // Input gaps immediately invalidate pending requests and stale in-flight work.
     matcher.begin(request,old); matcher.set_epoch(2); add(48000,8,true,1);
-    assert(matcher.poll(2100000,out) && !out.valid && !std::strcmp(out.reason,"epoch_mismatch"));
+    assert(matcher.poll(2100000,out) && !out.valid && out.discard && !std::strcmp(out.reason,"epoch_mismatch"));
     request={3,2,50000,0,3000000}; matcher.begin(request,old);
     assert(matcher.poll(3200000,out) && !out.valid);
     // Missing queue windows and invalid windows may be bridged with support.
@@ -80,7 +80,7 @@ int main() {
     assert(matcher.poll(5200000,out) && out.valid);
     // Replacement emits one unknown for the previous request.
     matcher.begin(request,old); auto newer=request; newer.id=6;
-    assert(matcher.begin(newer,old) && old.request.id==5 && !std::strcmp(old.reason,"superseded"));
+    assert(matcher.begin(newer,old) && old.discard && old.request.id==5 && !std::strcmp(old.reason,"superseded"));
     assert(matcher.poll(5200000,out) && out.request.id==6);
     matcher.begin(newer,old);
     assert(matcher.poll(5600001,out) && !out.valid && !std::strcmp(out.reason,"stale_request"));

@@ -1,6 +1,9 @@
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <limits>
+#include "audio/wake_event.h"
 #include "behavior/body_behavior.h"
 #include "audio/pcm_decimator.h"
 #include "audio/wake_result.h"
@@ -22,6 +25,137 @@ double response(double hz) {
     }
     assert(produced == 15958); // FIR warmup removes 42 output samples.
     return std::sqrt(energy/count)/(12000/std::sqrt(2.0));
+}
+void test_direction_gaze(uint32_t &random) {
+    using Phase = DirectionGazePhase;
+    const float angles[] = {0, -10, 10, -35, 35, -60, 60, -90, 90};
+    const float targets[] = {0, 0, 0, -0.4f, 0.4f, -0.8f, 0.8f, -0.8f, 0.8f};
+    for (unsigned i = 0; i < sizeof(angles) / sizeof(*angles); ++i) {
+        BodyBehavior body({fixed, &random});
+        assert(body.wake_gaze(true, angles[i]));
+        assert(body.direction_phase() == Phase::move && body.gaze_x() == 0 && !body.searching());
+        body.advance(39000);
+        body.advance(61000);
+        assert(std::abs(body.gaze_x() - targets[i] / 2) < 1e-6f);
+        body.advance(99999);
+        const float before_hold = body.gaze_x();
+        body.advance(1);
+        assert(body.direction_phase() == Phase::hold && std::abs(body.gaze_x() - targets[i]) < 1e-6f);
+        assert(std::abs(body.gaze_x() - before_hold) < 1e-6f);
+        body.advance(2499999);
+        assert(body.direction_phase() == Phase::hold);
+        assert(!body.wake_gaze(true, -angles[i]));
+        body.advance(1);
+        assert(body.direction_phase() == Phase::returning && std::abs(body.gaze_x() - targets[i]) < 1e-6f);
+        body.advance(150000);
+        assert(std::abs(body.gaze_x() - targets[i] / 2) < 1e-6f);
+        body.advance(149999);
+        assert(body.direction_phase() == Phase::returning && std::abs(body.gaze_x()) < 1e-6f);
+        body.advance(1);
+        assert(body.direction_phase() == Phase::idle && body.gaze_x() == 0);
+    }
+
+    for (float invalid : {std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        BodyBehavior body({fixed, &random});
+        assert(body.wake_gaze(true, invalid) && body.searching());
+        body.advance(300000);
+        assert(std::abs(body.gaze_x()) == 0.8f);
+    }
+
+    BodyBehavior body({fixed, &random});
+    while (!body.action_count()) body.advance(10000);
+    assert(body.wake_gaze(true, -60));
+    body.input(BodyEvent::petting_detected);
+    advance(body, 50000);
+    assert(body.blink_openness() < 1 && body.expression_openness() < 1);
+    const float before_touch = body.gaze_x();
+    body.input(BodyEvent::touch_started);
+    assert(body.direction_phase() == Phase::returning && body.gaze_x() == before_touch);
+    advance(body, 150000);
+    assert(body.touch_gaze_offset() == -0.3f && body.gaze_x() == before_touch / 2);
+    advance(body, 4000000);
+    assert(!body.wake_gaze(true, 60) && !body.wake_gaze(false, 0));
+    body.input(BodyEvent::touch_ended);
+    advance(body, 350000);
+    assert(body.direction_phase() == Phase::idle && !body.searching() && body.gaze_x() == 0);
+
+    BodyBehavior cooldown({fixed, &random});
+    assert(cooldown.wake_gaze(true, 60));
+    cooldown.advance(300000);
+    cooldown.input(BodyEvent::touch_started);
+    cooldown.input(BodyEvent::touch_ended);
+    cooldown.advance(2699999);
+    assert(cooldown.direction_phase() == Phase::idle && !cooldown.wake_gaze(true, -60));
+    cooldown.advance(1);
+    assert(cooldown.wake_gaze(true, -60));
+
+    BodyBehavior fast({fixed, &random}, {}, {1000000, 0.8f});
+    assert(fast.wake_gaze(true, 60));
+    fast.advance(2999999);
+    assert(!fast.wake_gaze(false, 0)); // Active even after configured cooldown.
+    fast.advance(1);
+    assert(fast.wake_gaze(false, 0));
+}
+
+void test_wake_events(uint32_t &random) {
+    WakeEventResolver resolver;
+    WakeWordEvent event;
+    WakeWordEvent pending{{1, 0, 48000, 0, 1000000}, 990000};
+    WakeDirectionSelection selection;
+    BodyBehavior body({fixed, &random});
+    assert(!resolver.resolve(pending, selection, 0, 1199999, event));
+    assert(!body.searching() && body.direction_phase() == DirectionGazePhase::idle);
+    selection.request = pending.request;
+    selection.valid = true;
+    selection.angle_deg = -35;
+    assert(resolver.resolve(pending, selection, 0, 1290000, event));
+    assert(event.direction_valid && body.wake_gaze(event.direction_valid, event.angle_deg));
+    assert(body.direction_phase() == DirectionGazePhase::move && body.direction_target_x() == -0.4f);
+    assert(!resolver.resolve(pending, selection, 0, 1300000, event));
+
+    body.advance(3000000);
+    const auto older = pending;
+    pending.request = {2, 0, 96000, 0, 4000000};
+    assert(!resolver.resolve(pending, selection, 0, 4200000, event)); // Previous ID.
+    selection.request = pending.request;
+    ++selection.request.sample_end;
+    assert(!resolver.resolve(pending, selection, 0, 4210000, event)); // Wrong audio position.
+    selection.request = pending.request;
+    selection.valid = false;
+    assert(resolver.resolve(pending, selection, 0, 4220000, event));
+    assert(!event.direction_valid && body.wake_gaze(event.direction_valid, event.angle_deg) && body.searching());
+
+    pending.request = {3, 0, 144000, 0, 7000000};
+    assert(!resolver.resolve(pending, selection, 0, 7399999, event));
+    assert(resolver.resolve(pending, selection, 0, 7400000, event));
+    assert(!event.direction_valid && !std::strcmp(event.reason, "direction_timeout"));
+    selection.request = pending.request;
+    selection.valid = true;
+    assert(!resolver.resolve(pending, selection, 0, 7410000, event)); // Late result after fallback.
+
+    pending.request = {4, 0, 192000, 0, 10000000};
+    selection.request = pending.request;
+    selection.discard = true;
+    selection.reason = "superseded";
+    assert(!resolver.resolve(pending, selection, 0, 10200000, event));
+    assert(!resolver.resolve(pending, {}, 0, 10400000, event));
+    pending.request = {5, 1, 48000, 0, 13000000};
+    assert(!resolver.resolve(pending, selection, 1, 13200000, event));
+    selection.request = pending.request;
+    selection.discard = false;
+    selection.angle_deg = std::numeric_limits<float>::quiet_NaN();
+    assert(resolver.resolve(pending, selection, 1, 13200000, event));
+    assert(!event.direction_valid && !std::strcmp(event.reason, "nonfinite_angle"));
+    assert(!resolver.resolve(older, {}, 0, 1400000, event));
+
+    pending.request = {6, 1, 96000, 0, 16000000};
+    assert(!resolver.resolve(pending, {}, 2, 16400000, event));
+    pending.request = {7, 2, 48000, 0, 19000000};
+    assert(!resolver.resolve(pending, {}, 2, 19500001, event));
+    pending.request = {8, 2, 96000, 0, 22000000};
+    pending.reason = "request_queue_full";
+    assert(resolver.resolve(pending, {}, 2, 22000000, event));
+    assert(!event.direction_valid && !std::strcmp(event.reason, "request_queue_full"));
 }
 int main() {
     static_assert(classify_wake_result(-1) == WakeResult::verified);
@@ -72,6 +206,8 @@ int main() {
         body.advance(10000000); assert(!body.searching() && body.search_gaze_x() == 0);
     }
     uint32_t random = 0;
+    test_direction_gaze(random);
+    test_wake_events(random);
     BodyBehavior touch_priority({fixed, &random});
     touch_priority.input(BodyEvent::touch_started);
     advance(touch_priority, 50000);

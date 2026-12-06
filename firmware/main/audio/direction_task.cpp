@@ -1,4 +1,9 @@
 #include "direction_task.h"
+#include <atomic>
+namespace utsushimi {
+namespace { std::atomic<uint32_t> stream_epoch{0}; }
+uint32_t direction_stream_epoch() { return stream_epoch.load(); }
+}
 #if CONFIG_UTSUSHIMI_SOUND_DIRECTION
 #include "sound_direction.h"
 #include "direction_summary.h"
@@ -10,11 +15,9 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include <new>
-#include <atomic>
 namespace utsushimi {
 namespace {
-QueueHandle_t pending, wake_requests;
-std::atomic<uint32_t> stream_epoch{0};
+QueueHandle_t pending, wake_requests, wake_selections;
 WakeDirectionMatcher *matcher;
 DirectionCollector collector; // RX owns collector; one-element mailbox is latest-wins.
 dl_fft_f32_t *transform;
@@ -54,10 +57,15 @@ void task(void *) {
         }
         WakeDirectionRequest request;
         WakeDirectionSelection selection;
-        if (xQueueReceive(wake_requests, &request, 0) == pdTRUE && matcher->begin(request, selection))
+        if (xQueueReceive(wake_requests, &request, 0) == pdTRUE && matcher->begin(request, selection)) {
+            xQueueOverwrite(wake_selections, &selection);
             log_selection(selection);
+        }
         matcher->set_epoch(stream_epoch.load());
-        if (matcher->poll(esp_timer_get_time(), selection)) log_selection(selection);
+        if (matcher->poll(esp_timer_get_time(), selection)) {
+            xQueueOverwrite(wake_selections, &selection);
+            log_selection(selection);
+        }
         if (now - last_log >= 500000 && (summary.analyzed || summary.stale || summary.skipped)) {
 #if CONFIG_UTSUSHIMI_DIRECTION_WINDOW_LOGS
             const auto &r = summary.representative;
@@ -94,8 +102,9 @@ void start_sound_direction() {
     if (matcher) {
         pending = xQueueCreate(1, sizeof(DirectionWindow));
         wake_requests = xQueueCreate(1, sizeof(WakeDirectionRequest));
+        wake_selections = xQueueCreate(1, sizeof(WakeDirectionSelection));
     }
-    if (pending && wake_requests && xTaskCreatePinnedToCore(task, "sound_direction", 6144, nullptr, tskIDLE_PRIORITY, nullptr, 0) == pdPASS) {
+    if (pending && wake_requests && wake_selections && xTaskCreatePinnedToCore(task, "sound_direction", 6144, nullptr, tskIDLE_PRIORITY, nullptr, 0) == pdPASS) {
         ESP_LOGI("sound_direction", "Ready window=1024 fft=2048 hop=2048 interval_us=42667 core=0 priority=0 internal_heap_delta=%u psram_heap_delta=%u largest_internal_before=%u history_bytes=%u wake_wait_ms=200 lookback_ms=800",
                  unsigned(internal_before - heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                  unsigned(psram_before - heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), unsigned(largest_before), unsigned(sizeof(WakeDirectionMatcher)));
@@ -108,6 +117,8 @@ void start_sound_direction() {
     pending = nullptr;
     if (wake_requests) vQueueDelete(wake_requests);
     wake_requests = nullptr;
+    if (wake_selections) vQueueDelete(wake_selections);
+    wake_selections = nullptr;
     if (matcher) { matcher->~WakeDirectionMatcher(); heap_caps_free(matcher); matcher = nullptr; }
     if (estimator) { estimator->~SoundDirection(); heap_caps_free(estimator); estimator = nullptr; }
     if (transform) { dl_fft_f32_deinit(transform); transform = nullptr; }
@@ -121,13 +132,20 @@ void direction_audio_gap(AudioPosition position) {
     collector.reset();
     if (pending) xQueueReset(pending);
 }
-void submit_wake_direction(const WakeDirectionRequest &request) {
-    if (!wake_requests || xQueueSend(wake_requests, &request, 0) != pdTRUE) {
-        WakeDirectionSelection result;
-        result.request = request;
-        result.reason = wake_requests ? "request_queue_full" : "unavailable";
-        log_selection(result);
-    }
+const char *submit_wake_direction(const WakeDirectionRequest &request) {
+    if (wake_requests && xQueueSend(wake_requests, &request, 0) == pdTRUE) return nullptr;
+    WakeDirectionSelection result;
+    result.request = request;
+    result.reason = wake_requests ? "request_queue_full" : "unavailable";
+    log_selection(result);
+    return result.reason;
 }
+void peek_wake_direction(WakeDirectionSelection &selection) {
+    if (wake_selections) xQueuePeek(wake_selections, &selection, 0);
+}
+}
+#else
+namespace utsushimi {
+void direction_audio_gap(AudioPosition position) { stream_epoch.store(position.epoch); }
 }
 #endif
